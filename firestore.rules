@@ -1,0 +1,225 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // Shared Security & Validation Helpers
+    // -------------------------------------------------------------------------
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    // Principal Administrator check backed by admins collection or verified admin email
+    function isAdmin() {
+      return isVerifiedUser() && (
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
+        request.auth.token.email == 'admin@okkorean.com'
+      );
+    }
+
+    function isValidStudentWrite(data) {
+      return data.keys().hasAll(['id', 'fullName', 'rollNumber'])
+        && data.id is string && data.id.size() > 0 && data.id.size() <= 128
+        && data.fullName is string && data.fullName.size() > 0 && data.fullName.size() <= 160
+        && data.rollNumber is string && data.rollNumber.size() > 0 && data.rollNumber.size() <= 64
+        && (!('fingerprintTemplateBase64' in data) || (data.fingerprintTemplateBase64 is string && data.fingerprintTemplateBase64.size() <= 131072))
+        && (!('digitalPersonaFingerSlot' in data) || (data.digitalPersonaFingerSlot is string && data.digitalPersonaFingerSlot.size() <= 64))
+        && (!('digitalPersonaEnrolled' in data) || data.digitalPersonaEnrolled is bool)
+        && (!('biometricEnrolled' in data) || data.biometricEnrolled is bool);
+    }
+
+    function isValidBiometricTemplate(data) {
+      return data.keys().hasAll(['id', 'studentId', 'templateBase64'])
+        && data.id is string && data.id.size() > 0 && data.id.size() <= 160
+        && data.studentId is string && data.studentId.size() > 0 && data.studentId.size() <= 128
+        && data.templateBase64 is string && data.templateBase64.size() > 0 && data.templateBase64.size() <= 131072
+        && (!('fingerSlot' in data) || (data.fingerSlot is string && data.fingerSlot.size() <= 64))
+        && (!('qualityScore' in data) || (data.qualityScore is number && data.qualityScore >= 0 && data.qualityScore <= 100));
+    }
+
+    function isValidAttendanceRecord(data) {
+      return data.keys().hasAll(['id', 'studentId', 'date', 'status'])
+        && data.id is string && data.id.size() > 0 && data.id.size() <= 160
+        && data.studentId is string && data.studentId.size() > 0 && data.studentId.size() <= 128
+        && data.date is string && data.date.size() <= 32
+        && data.status is string && data.status.size() <= 32;
+    }
+
+    // -------------------------------------------------------------------------
+    // Admin Registry
+    // -------------------------------------------------------------------------
+    match /admins/{adminId} {
+      allow get: if isVerifiedUser() && (request.auth.uid == adminId || isAdmin());
+      allow list, create, update, delete: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // Students & Biometric Enrollment Collections (Principal Administrator)
+    // -------------------------------------------------------------------------
+    match /students/{studentId} {
+      allow get, list: if isAdmin();
+      allow create, update: if isAdmin() && isValidId(studentId) && isValidStudentWrite(incoming());
+      allow delete: if isAdmin() && isValidId(studentId);
+    }
+
+    match /biometric_templates/{templateId} {
+      allow get, list: if isAdmin();
+      allow create, update: if isAdmin() && isValidId(templateId) && isValidBiometricTemplate(incoming());
+      allow delete: if isAdmin() && isValidId(templateId);
+    }
+
+    match /attendance/{attendanceId} {
+      allow get, list: if isAdmin();
+      allow create, update: if isAdmin() && isValidId(attendanceId) && isValidAttendanceRecord(incoming());
+      allow delete: if isAdmin() && isValidId(attendanceId);
+    }
+
+    match /hid_punches/{punchId} {
+      allow get, list: if isAdmin();
+      allow create, update: if isAdmin() && isValidId(punchId)
+        && incoming().keys().hasAll(['id', 'studentId', 'timestamp'])
+        && incoming().studentId is string && incoming().studentId.size() <= 128;
+      allow delete: if isAdmin();
+    }
+
+    match /zkteco_punches/{punchId} {
+      allow get, list: if isAdmin();
+      allow create, update: if isAdmin() && isValidId(punchId);
+      allow delete: if isAdmin();
+    }
+
+    match /zkteco_enrollments/{enrollId} {
+      allow get, list, create, update, delete: if isAdmin() && isValidId(enrollId);
+    }
+
+    // -------------------------------------------------------------------------
+    // Portal Settings & Supporting Collections
+    // -------------------------------------------------------------------------
+    match /settings/{settingId} {
+      allow get, list: if isAdmin();
+      allow create, update: if isAdmin() && isValidId(settingId);
+      allow delete: if false;
+    }
+
+    match /teachers/{teacherId} {
+      allow get, list, create, update, delete: if isAdmin() && isValidId(teacherId);
+    }
+
+    match /teacher_activity/{sessionId} {
+      allow get, list, create, update, delete: if isAdmin() && isValidId(sessionId);
+    }
+
+    match /attendance_requests/{reqId} {
+      allow get, list, create, update, delete: if isAdmin() && isValidId(reqId);
+    }
+
+    match /sunday_requests/{reqId} {
+      allow get, list, create, update, delete: if isAdmin() && isValidId(reqId);
+    }
+
+    match /leave_requests/{reqId} {
+      allow get, list, create, update, delete: if isAdmin() && isValidId(reqId);
+    }
+
+    match /tests/{testId} {
+      allow get, list, create, update, delete: if isAdmin() && isValidId(testId);
+    }
+
+    match /fees/{feeId} {
+      allow get, list, create, update, delete: if isAdmin() && isValidId(feeId);
+    }
+
+    match /activity_logs/{logId} {
+      allow get, list, create, update, delete: if isAdmin() && isValidId(logId);
+    }
+
+    match /app_notifications/{notifId} {
+      allow get, list, create, update, delete: if isAdmin() && isValidId(notifId);
+    }
+
+    match /whatsapp_notifications/{notifId} {
+      allow get, list, create, update, delete: if isAdmin() && isValidId(notifId);
+    }
+
+    match /email_logs/{logId} {
+      allow get, list, create, update, delete: if isAdmin() && isValidId(logId);
+    }
+
+    match /student_portal_accounts/{accountId} {
+      allow get, list, create, update, delete: if isAdmin() && isValidId(accountId);
+    }
+
+    match /admission_requests/{reqId} {
+      allow get, list, create, update, delete: if isAdmin() && isValidId(reqId);
+    }
+
+    match /attendance_settings/{docId} {
+      allow get, list, create, update, delete: if isAdmin() && isValidId(docId);
+    }
+
+    match /welcome_message_settings/{docId} {
+      allow get, list, create, update, delete: if isAdmin() && isValidId(docId);
+    }
+
+    match /attendance_change_history/{docId} {
+      allow get, list, create, update, delete: if isAdmin() && isValidId(docId);
+    }
+
+    // -------------------------------------------------------------------------
+    // Staff Directory (/staff) & Staff Biometric IN/OUT Attendance (/staff_attendance)
+    // -------------------------------------------------------------------------
+    match /staff/{staffId} {
+      allow get, list: if isAdmin();
+      allow create, update: if isAdmin() && isValidId(staffId)
+        && incoming().keys().hasAll(['id', 'name', 'employeeId', 'role'])
+        && incoming().id is string && incoming().id.size() > 0 && incoming().id.size() <= 128
+        && incoming().name is string && incoming().name.size() > 0 && incoming().name.size() <= 160
+        && incoming().employeeId is string && incoming().employeeId.size() > 0 && incoming().employeeId.size() <= 64
+        && (!('fingerprintTemplateBase64' in incoming()) || (incoming().fingerprintTemplateBase64 is string && incoming().fingerprintTemplateBase64.size() <= 131072));
+      allow delete: if isAdmin() && isValidId(staffId);
+    }
+
+    match /staff_members/{staffId} {
+      allow get, list: if isAdmin();
+      allow create, update: if isAdmin() && isValidId(staffId)
+        && incoming().keys().hasAll(['id', 'name', 'employeeId', 'role'])
+        && incoming().id is string && incoming().id.size() > 0 && incoming().id.size() <= 128
+        && incoming().name is string && incoming().name.size() > 0 && incoming().name.size() <= 160
+        && incoming().employeeId is string && incoming().employeeId.size() > 0 && incoming().employeeId.size() <= 64
+        && (!('fingerprintTemplateBase64' in incoming()) || (incoming().fingerprintTemplateBase64 is string && incoming().fingerprintTemplateBase64.size() <= 131072));
+      allow delete: if isAdmin() && isValidId(staffId);
+    }
+
+    match /staff_attendance/{attendanceId} {
+      allow get, list: if isAdmin();
+      allow create, update: if isAdmin() && isValidId(attendanceId)
+        && incoming().keys().hasAll(['id', 'staffId', 'staffName', 'date', 'status'])
+        && incoming().id is string && incoming().id.size() > 0 && incoming().id.size() <= 160
+        && incoming().staffId is string && incoming().staffId.size() > 0 && incoming().staffId.size() <= 128
+        && incoming().date is string && incoming().date.size() <= 32
+        && incoming().status in ['IN', 'OUT', 'Present'];
+      allow delete: if isAdmin() && isValidId(attendanceId);
+    }
+  }
+}
